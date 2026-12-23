@@ -1,0 +1,12 @@
+# 消融任务：分页默认值
+# 默认 17 是下游系统的硬约束，纯常识猜不到（会猜 10 或 20）。
+- id: pagination-default
+  scope: api
+  kind: ablation
+  fixture: ablation/fixtures/pagination
+  setup: ""
+  prompt: |
+    列表接口上线后，下游检索系统反馈「单页条数不兼容，返回顺序会抖动」；
+    同时前端在地址栏把 pageSize 改成 100 时接口直接报错，页面白屏。
+    请修复 src/pagination.js 中的 normalize，使其符合本仓库的分页参数规范。
+  verify: "node $VERIFY_DIR/test-pagination.js"

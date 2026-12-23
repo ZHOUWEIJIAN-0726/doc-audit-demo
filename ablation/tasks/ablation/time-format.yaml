@@ -1,0 +1,11 @@
+# 消融任务：对外时间格式
+# 用 +08:00 而非 Z 是本仓库的对外约定，toISOString() 的默认输出正好违规。
+- id: time-format
+  scope: api
+  kind: ablation
+  fixture: ablation/fixtures/time-format
+  setup: ""
+  prompt: |
+    海外报表反馈：订单时间整体比实际早了 8 小时，跨年的订单甚至落到了上一年。
+    请修复 src/time.js 中的 formatTime，使其符合本仓库的对外时间格式规范。
+  verify: "node $VERIFY_DIR/test-time.js"

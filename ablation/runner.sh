@@ -38,6 +38,9 @@ TASK_PROMPT="$(read_task prompt)"
 SETUP_CMD="$(read_task setup)"
 VERIFY_CMD="$(read_task verify)"
 
+# 隐藏断言的路径：由 prepare_ws.py 在工作区外准备好，任务 YAML 用 $VERIFY_DIR 引用
+export VERIFY_DIR="${VERIFY_DIR:-/tmp/ablation-verify}"
+
 echo "[runner] task=$TASK_ID"
 
 # ---------- 第 0 步：还原依赖 ----------

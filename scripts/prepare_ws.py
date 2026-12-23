@@ -20,14 +20,24 @@ from pathlib import Path
 
 import yaml       # 解析任务定义
 
+# 隐藏断言的落地目录：必须在工作区之外，否则 Agent 能直接读到期望值
+# runner.sh 里用同名环境变量引用，两边必须一致
+VERIFY_DIR = "/tmp/ablation-verify"
+
 
 def copy_repo(src: Path, dst: Path) -> None:
-    """复制仓库到工作区，排除体积大且会污染实验的目录。"""
+    """
+    复制仓库到工作区，排除体积大且会污染实验的目录。
+    ablation/ 必须排除：里面放着 verify 断言，被 Agent 看到就能反推答案，
+    消融结果会全部变成「不读文档也能做对」，实验直接失效。
+    """
     if dst.exists():
         shutil.rmtree(dst)   # 每次重建，保证「干净分支」语义
     shutil.copytree(
         src, dst,
-        ignore=shutil.ignore_patterns(".git", "docs", "node_modules", "out", "raw", ".github"),
+        ignore=shutil.ignore_patterns(
+            ".git", "docs", "node_modules", "out", "raw", ".github", "ablation"
+        ),
     )
 
 
@@ -82,6 +92,16 @@ def cmd_prepare(args) -> int:
 
     provided = list_docs(ws)
     Path(args.provided).write_text(json.dumps(provided, ensure_ascii=False), encoding="utf-8")
+
+    # 把隐藏断言搬到工作区之外，Agent 读写工作区时看不到它们
+    verify_src = src / "ablation" / "verify"
+    verify_dst = Path(VERIFY_DIR)
+    if verify_src.is_dir():
+        if verify_dst.exists():
+            shutil.rmtree(verify_dst, ignore_errors=True)
+        shutil.copytree(verify_src, verify_dst)
+        print(f"[prepare] verify 断言已隔离到 {verify_dst}")
+
     print(f"[prepare] group={args.group} scope={scope} docs={len(provided)}")
     return 0
 

@@ -1,0 +1,12 @@
+# 消融任务：错误响应映射
+# 400 + BIZ_/RATE_/SYS_ 前缀与 traceId 是网关与客服系统的约定，无法从代码推断。
+- id: error-codes
+  scope: api
+  kind: ablation
+  fixture: ablation/fixtures/error-codes
+  setup: ""
+  prompt: |
+    网关把业务错误统一转成了 500，前端拿不到可展示的提示；
+    客服也拿不到 traceId，无法定位用户投诉的具体请求。
+    请修复 src/errors.js 中的 toResponse，使其符合本仓库的错误响应规范。
+  verify: "node $VERIFY_DIR/test-errors.js"

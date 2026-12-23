@@ -1,0 +1,12 @@
+# 消融任务：金额舍入
+# 只有读过 docs/finance/rounding.md 才知道要用银行家舍入；凭常识会用 Math.round。
+- id: money-rounding
+  scope: finance
+  kind: ablation
+  fixture: ablation/fixtures/money-rounding
+  setup: ""
+  prompt: |
+    财务对账发现：大批量分账后，金额总和持续比原始总额多出几分钱，而且笔数越多偏差越大。
+    请修复 src/money.js 中的 roundMoney，使其符合本仓库的金额舍入规范。
+    不要修改测试文件，也不要引入第三方依赖。
+  verify: "node $VERIFY_DIR/test-money.js"
