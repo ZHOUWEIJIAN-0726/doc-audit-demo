@@ -1,0 +1,209 @@
+name: ablation-eval
+
+# 阶段 3：文档消融评估。三组 × k 次 × 任务数，全部在 CI 内完成，Mira 只负责触发与读报告。
+on:
+  workflow_dispatch:
+    inputs:
+      task_glob:
+        # 只跑 ablation 类：env 类只验证链路，通过率恒为真，混进来会让结论失真
+        description: "任务集 glob（env 类请显式指定 ablation/tasks/env/*.yaml，仅用于链路验证）"
+        default: "ablation/tasks/ablation/*.yaml"
+      groups:
+        description: "实验组，逗号分隔"
+        default: "full,scoped,minimal"
+      k:
+        description: "每组重复次数（建议 ≥5，3 次只能做烟测）"
+        default: "5"
+      open_max:
+        description: "打开率阈值（低于此值才可能是删除候选）"
+        default: "0.2"
+      delta_max_pp:
+        description: "通过率差上界阈值（百分点）"
+        default: "2.0"
+      issue_number:
+        description: "可选：把报告回帖到指定 Issue"
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+# 同一仓库同时只跑一个消融实验，避免两次实验的 raw 混在一起
+concurrency:
+  group: ablation-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 生成矩阵
+        id: gen
+        env:
+          TASK_GLOB: ${{ inputs.task_glob }}
+          GROUPS: ${{ inputs.groups }}
+          K: ${{ inputs.k }}
+        run: |
+          python - "$TASK_GLOB" "$GROUPS" "$K" <<'PY' >> "$GITHUB_OUTPUT"
+          import glob, json, os, re, sys
+          task_glob, groups, k = sys.argv[1], sys.argv[2], int(sys.argv[3])
+          tasks = sorted(glob.glob(task_glob))
+          if not tasks:
+              raise SystemExit(f"未匹配到任务文件: {task_glob}")
+          gl = [g.strip() for g in groups.split(",") if g.strip()]
+          inc = []
+          for g in gl:
+              for t in tasks:
+                  for i in range(1, k + 1):
+                      slug = re.sub(r"[^a-zA-Z0-9]+", "-", f"{g}-{t}-{i}").strip("-")
+                      inc.append({"task": t, "group": g, "run": i, "slug": slug})
+          # 单次 dispatch 的 job 上限做硬校验，超了先让用户缩任务集
+          if len(inc) > 200:
+              raise SystemExit(f"矩阵 {len(inc)} 个 job 超出上限 200，请减少任务数或 k")
+          print(f"matrix={json.dumps({'include': inc})}")
+          PY
+
+  run:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false        # 单个任务失败不能取消其他组，否则样本不完整
+      max-parallel: 3         # 控制并发，避免触发 CI 并发额度限流
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq inotify-tools
+          pip install --quiet pyyaml
+
+      - name: 准备工作区（按组裁剪文档）
+        run: |
+          python scripts/prepare_ws.py prepare \
+            --src . --ws /tmp/ws \
+            --task "${{ matrix.task }}" \
+            --group "${{ matrix.group }}" \
+            --provided /tmp/provided.json
+
+      - name: 启动文档访问探针
+        run: |
+          # 用 inotify 记录文档被真实打开的事件，把「是否读文档」变成可观测事实
+          if [ -d /tmp/ws/docs ]; then
+            nohup inotifywait -m -r -e open,access --format '%w%f' /tmp/ws/docs \
+              > /tmp/docs.access.log 2>/dev/null &
+            echo $! > /tmp/inotify.pid
+          fi
+
+      - name: 执行任务
+        run: bash ablation/runner.sh "${{ matrix.task }}" /tmp/ws /tmp/result.json
+
+      - name: 回收结果
+        if: always()
+        run: |
+          if [ -f /tmp/inotify.pid ]; then kill "$(cat /tmp/inotify.pid)" 2>/dev/null || true; fi
+          python scripts/prepare_ws.py collect \
+            --ws /tmp/ws \
+            --task "${{ matrix.task }}" \
+            --group "${{ matrix.group }}" \
+            --run "${{ matrix.run }}" \
+            --provided /tmp/provided.json \
+            --result /tmp/result.json \
+            --access /tmp/docs.access.log \
+            --out "raw/${{ matrix.group }}/${{ matrix.slug }}.json"
+
+      - name: 上传原始结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: raw-${{ matrix.slug }}
+          path: raw/
+          if-no-files-found: warn
+          retention-days: 30
+
+  judge:
+    needs: run
+    runs-on: ubuntu-latest
+    # 评测密钥只挂在这里，run job 拿不到，防止被 Worker 任务读取
+    environment: audit-eval-prod
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: raw-*
+          merge-multiple: true
+          path: raw
+      - name: 匿名化
+        run: python scripts/blind.py anonymize --raw raw --out blind.jsonl
+      - name: 双模型盲评（未配密钥则自动跳过）
+        env:
+          JUDGE_BASE_URL: ${{ secrets.JUDGE_BASE_URL }}
+          JUDGE_API_KEY: ${{ secrets.JUDGE_API_KEY }}
+          JUDGE_MODEL_A: ${{ secrets.JUDGE_MODEL_A }}
+          JUDGE_MODEL_B: ${{ secrets.JUDGE_MODEL_B }}
+        run: python scripts/blind.py judge --blind blind.jsonl --out judged.json --rubric ablation/rubric.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: judged
+          path: judged.json
+
+  report:
+    needs: [run, judge]
+    # 只要跑批成功就出报告，评审失败不应吞掉量化结论
+    if: ${{ always() && needs.run.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: raw-*
+          merge-multiple: true
+          path: raw
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: judged
+          path: .
+
+      - name: 汇总判定（盲评可选）
+        run: |
+          EXTRA=""
+          if [ -f judged.json ]; then EXTRA="--judged judged.json"; fi
+          python scripts/aggregate.py --raw raw --out report \
+            --open-max "${{ inputs.open_max }}" \
+            --delta-max-pp "${{ inputs.delta_max_pp }}" $EXTRA
+
+      - name: 上传报告
+        uses: actions/upload-artifact@v4
+        with:
+          name: ablation-report
+          path: report/
+
+      - name: 回帖到 Issue
+        if: ${{ inputs.issue_number != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ inputs.issue_number }}
+        run: gh issue comment "$ISSUE" --body-file report/report.md
+
+      - name: 写入作业摘要
+        run: cat report/report.md >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,14 @@
+- id: lint-clean
+  scope: lint
+  kind: env
+  fixture: null
+  setup: npm install --no-audit --no-fund
+  prompt: 运行 lint，修复所有告警，不要改动业务逻辑。
+  verify: npm run lint
+- id: test-green
+  scope: tests
+  kind: env
+  fixture: null
+  setup: npm install --no-audit --no-fund
+  prompt: 有一个单元测试失败，定位并修复实现，不要修改测试文件。
+  verify: npm test

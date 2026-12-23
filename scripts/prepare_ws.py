@@ -1,0 +1,168 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+消融工作区的准备与回收（被 ablation-eval.yml 调用）
+
+prepare: 建干净工作区，并按组裁剪文档 —— 这是消融实验唯一的人工变量
+collect: 汇总「是否通过」+「实际打开了哪些文档」，输出符合契约的 raw json
+
+为什么要单独抽出来：
+  组别裁剪逻辑一旦写进 YAML 内联脚本，缩进一出错就是难以排查的 YAML 报错；
+  放在 python 里可本地单跑复现，CI 与本地行为一致。
+"""
+
+import argparse   # 命令行
+import json       # 读写
+import os         # 路径
+import shutil     # 目录复制
+import sys        # 退出码
+from pathlib import Path
+
+import yaml       # 解析任务定义
+
+
+def copy_repo(src: Path, dst: Path) -> None:
+    """复制仓库到工作区，排除体积大且会污染实验的目录。"""
+    if dst.exists():
+        shutil.rmtree(dst)   # 每次重建，保证「干净分支」语义
+    shutil.copytree(
+        src, dst,
+        ignore=shutil.ignore_patterns(".git", "docs", "node_modules", "out", "raw", ".github"),
+    )
+
+
+def read_task(task_file: Path) -> dict:
+    """读取任务定义，缺字段时给默认值。"""
+    with open(task_file, encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def list_docs(ws: Path) -> list:
+    """列出工作区里实际可见的文档（即本组自变量），排序后返回相对路径。"""
+    out = []
+    for r, _, fs in os.walk(ws / "docs"):
+        for f in fs:
+            if f.endswith((".md", ".mdc")):
+                out.append(Path(r, f).relative_to(ws).as_posix())
+    return sorted(out)
+
+
+def cmd_prepare(args) -> int:
+    src = Path(args.src).resolve()
+    ws = Path(args.ws).resolve()
+    copy_repo(src, ws)
+
+    task = read_task(Path(args.task))
+    # fixture 是该任务的起始代码快照，覆盖到工作区根目录
+    fixture = task.get("fixture")
+    if fixture and (src / fixture).is_dir():
+        shutil.copytree(src / fixture, ws, dirs_exist_ok=True)
+
+    docs_src = src / "docs"
+    target = ws / "docs"
+    target.mkdir(exist_ok=True)
+    scope = task.get("scope", "general")
+
+    if args.group == "full":
+        if docs_src.is_dir():
+            shutil.copytree(docs_src, target, dirs_exist_ok=True)
+    elif args.group == "scoped":
+        # 只给与本任务作用域相关的文档，模拟「按域拆分的文档集」
+        if (docs_src / scope).is_dir():
+            shutil.copytree(docs_src / scope, target / scope, dirs_exist_ok=True)
+    elif args.group == "minimal":
+        pass  # 一篇都不给
+    else:
+        print(f"unknown group: {args.group}", file=sys.stderr)
+        return 2
+
+    provided = list_docs(ws)
+    Path(args.provided).write_text(json.dumps(provided, ensure_ascii=False), encoding="utf-8")
+    print(f"[prepare] group={args.group} scope={scope} docs={len(provided)}")
+    return 0
+
+
+def cmd_collect(args) -> int:
+    ws = Path(args.ws).resolve()
+    # 结果文件可能因 runner 崩溃而缺失，缺失即视为未通过（不能算成功）
+    try:
+        result = json.loads(Path(args.result).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        result = {"passed": False, "agent_exit_code": -1}
+
+    # 记录任务类型：env 类只验证链路，绝不能参与删除决策，这里必须传递下去
+    try:
+        task_kind = (read_task(Path(args.task)).get("kind") or "ablation")
+    except OSError:
+        task_kind = "unknown"
+
+    provided = set(json.loads(Path(args.provided).read_text(encoding="utf-8")) or [])
+
+    # 解析 inotify 日志：每行一个绝对路径，转成工作区相对路径
+    opened = set()
+    access = Path(args.access)
+    if access.exists():
+        for line in access.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rel = Path(line).resolve().relative_to(ws).as_posix()
+            except ValueError:
+                continue  # 不在工作区内的访问（如系统库）忽略
+            if rel in provided:
+                opened.add(rel)
+
+    # 探针健康度：提供了文档却连日志文件都没有，说明 inotify 没起来，
+    # 此时 opened 为空是「观测失败」而非「没读过」，必须让下游可区分。
+    probe_ok = (len(provided) == 0) or access.exists()
+
+    payload = {
+        "task": args.task,
+        "kind": task_kind,
+        "group": args.group,
+        "run": int(args.run),
+        "passed": bool(result.get("passed")),
+        "agent_exit_code": result.get("agent_exit_code", -1),
+        "provided_docs": sorted(provided),
+        # 只记「提供了且确实被打开」的文档，避免把未见过的路径算进打开率
+        "opened_docs": sorted(opened),
+        "probe_ok": probe_ok,
+        "artifact_text": result.get("artifact_text", ""),
+    }
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"[collect] {args.group}/{args.task}/{args.run} passed={payload['passed']} opened={len(opened)}/{len(provided)}")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("prepare")
+    p.add_argument("--src", default=".")
+    p.add_argument("--ws", required=True)
+    p.add_argument("--task", required=True)
+    p.add_argument("--group", required=True)
+    p.add_argument("--provided", required=True)
+    p.set_defaults(func=cmd_prepare)
+
+    c = sub.add_parser("collect")
+    c.add_argument("--ws", required=True)
+    c.add_argument("--task", required=True)
+    c.add_argument("--group", required=True)
+    c.add_argument("--run", required=True)
+    c.add_argument("--provided", required=True)
+    c.add_argument("--result", required=True)
+    c.add_argument("--access", required=True)
+    c.add_argument("--out", required=True)
+    c.set_defaults(func=cmd_collect)
+
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

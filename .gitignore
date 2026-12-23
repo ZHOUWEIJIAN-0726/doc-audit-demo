@@ -1,0 +1,12 @@
+# 流程产物，不提交（每次运行都会重新生成）
+out/
+report/
+raw/
+blind.jsonl
+judged.json
+
+# 依赖与缓存
+node_modules/
+__pycache__/
+*.pyc
+.DS_Store
