@@ -75,6 +75,11 @@ if [ -n "${ANTHROPIC_AUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ] && command -v claude
   AGENT_CODE=$?
   set -e
   echo "[runner] agent exit=$AGENT_CODE"
+  # Agent 立刻失败（1-2 秒）通常是认证或模型名问题，把尾部日志打出来便于定位
+  if [ "$AGENT_CODE" -ne 0 ]; then
+    echo "[runner] agent 失败，最后 30 行："
+    tail -n 30 "$WS/agent.log" 2>/dev/null || true
+  fi
 else
   echo "[runner] agent=placeholder（未检测到 claude CLI 或 ANTHROPIC_AUTH_TOKEN）"
 fi
@@ -87,14 +92,21 @@ EXIT_CODE=$?
 set -e
 
 # ---------- 第 3 步：输出契约 JSON ----------
-python - "$OUT_JSON" "$TASK_ID" "$EXIT_CODE" "$AGENT_MODE" <<'PY'
-import json, sys
-out_path, task, code, mode = sys.argv[1:5]
+python - "$OUT_JSON" "$TASK_ID" "$EXIT_CODE" "$AGENT_MODE" "$WS" <<'PY'
+import json, os, sys
+out_path, task, code, mode, ws = sys.argv[1:6]
+# 把 Agent 输出尾部带进结果，report/artifact 里就能直接看到失败原因
+tail = ""
+p = os.path.join(ws, "agent.log")
+if os.path.exists(p):
+    with open(p, encoding="utf-8", errors="ignore") as f:
+        tail = f.read()[-1500:]
 json.dump({
     "task": task,
     "passed": int(code) == 0,
     "agent_exit_code": int(code),
     "agent_mode": mode,
+    "artifact_text": tail,
 }, open(out_path, "w", encoding="utf-8"), ensure_ascii=False)
 PY
 
