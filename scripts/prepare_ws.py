@@ -14,6 +14,7 @@ collect: 汇总「是否通过」+「实际打开了哪些文档」，输出符�
 import argparse   # 命令行
 import json       # 读写
 import os         # 路径
+import re         # 落盘路径净化
 import shutil     # 目录复制
 import sys        # 退出码
 from pathlib import Path
@@ -127,7 +128,8 @@ def cmd_collect(args) -> int:
     ws = Path(args.ws).resolve()
     # 结果文件可能因 runner 崩溃而缺失，缺失即视为未通过（不能算成功）
     try:
-        result = json.loads(Path(args.result).read_text(encoding="utf-8"))
+        # 用 utf-8-sig：Windows 侧工具写的 json 常带 BOM，普通 utf-8 会直接解析失败
+        result = json.loads(Path(args.result).read_text(encoding="utf-8-sig"))
     except (OSError, json.JSONDecodeError):
         result = {"passed": False, "agent_exit_code": -1}
 
@@ -137,7 +139,7 @@ def cmd_collect(args) -> int:
     except OSError:
         task_kind = "unknown"
 
-    provided = set(json.loads(Path(args.provided).read_text(encoding="utf-8")) or [])
+    provided = set(json.loads(Path(args.provided).read_text(encoding="utf-8-sig")) or [])
 
     # 解析 inotify 日志：每行一个绝对路径，转成工作区相对路径
     opened = set()
@@ -174,6 +176,18 @@ def cmd_collect(args) -> int:
         "artifact_text": result.get("artifact_text", ""),
     }
     out = Path(args.out)
+    # 落盘路径净化：group 名可能含冒号（如 drop:guide.md），直接当目录名会让
+    # upload-artifact 因 NTFS 不兼容检查而整轮失败。这里只清洗每一段路径名，
+    # 不动分隔符，尤其不能动盘符（C: 的冒号被替换会把绝对路径变成相对路径）。
+    cleaned = []
+    for i, part in enumerate(out.parts):
+        # Windows 下 parts[0] 是 "C:\\"（带分隔符），必须整体保留，
+        # 否则盘符里的冒号被替换会把绝对路径变成相对路径，文件写到仓库里
+        if i == 0 and re.fullmatch(r"[A-Za-z]:[\\/]?", part):
+            cleaned.append(part)
+        else:
+            cleaned.append(re.sub(r'[:*?"<>|]', "-", part))
+    out = Path(*cleaned)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[collect] {args.group}/{args.task}/{args.run} passed={payload['passed']} opened={len(opened)}/{len(provided)}")

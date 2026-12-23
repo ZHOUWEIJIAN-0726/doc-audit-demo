@@ -153,7 +153,7 @@ jobs:
             --provided /tmp/provided.json \
             --result /tmp/result.json \
             --access /tmp/docs.access.log \
-            --out "raw/${{ matrix.group }}/${{ matrix.slug }}.json"
+            --out "raw/${{ matrix.slug }}.json"
 
       - name: 上传原始结果
         if: always()
