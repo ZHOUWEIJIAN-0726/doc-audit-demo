@@ -59,24 +59,39 @@ PY
   fi
 fi
 
-# ---------- 第 1 步：调用 Agent（唯一需要按你们链路改写的部分） ----------
-# 真实接入示例：
-#   ( cd "$WS" && opencode run --print "$TASK_PROMPT" ) >> "$WS/agent.log" 2>&1
-# 当前为占位：跳过 Agent，直接执行校验，用于先把流水线本身跑通。
-echo "[runner] 占位模式：跳过 Agent，直接执行校验命令"
+# ---------- 第 1 步：调用 Agent ----------
+# 有 claude CLI 和凭证时走真实 Agent；否则退化为占位模式（只跑校验）。
+# 占位模式的结果会被 aggregate.py 拦成 needs_more_data，绝不允许据此删文档。
+AGENT_MODE="placeholder"
+if [ -n "${ANTHROPIC_AUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ] && command -v claude >/dev/null 2>&1; then
+  AGENT_MODE="claude"
+  echo "[runner] agent=claude"
+  set +e
+  ( cd "$WS" && claude -p "$TASK_PROMPT" --permission-mode acceptEdits --max-turns 40 ) \
+    >> "$WS/agent.log" 2>&1
+  AGENT_CODE=$?
+  set -e
+  echo "[runner] agent exit=$AGENT_CODE"
+else
+  echo "[runner] agent=placeholder（未检测到 claude CLI 或 ANTHROPIC_AUTH_TOKEN）"
+fi
+
+# ---------- 第 2 步：执行只读校验 ----------
+# 无论 Agent 是否真的改了代码，成败都只由 verify 的退出码决定。
 set +e
-( cd "$WS" && bash -c "$VERIFY_CMD" ) > "$WS/agent.log" 2>&1
+( cd "$WS" && bash -c "$VERIFY_CMD" ) > "$WS/agent.log.verify" 2>&1
 EXIT_CODE=$?
 set -e
 
-# ---------- 第 2 步：输出契约 JSON ----------
-python - "$OUT_JSON" "$TASK_ID" "$EXIT_CODE" <<'PY'
+# ---------- 第 3 步：输出契约 JSON ----------
+python - "$OUT_JSON" "$TASK_ID" "$EXIT_CODE" "$AGENT_MODE" <<'PY'
 import json, sys
-out_path, task, code = sys.argv[1:4]
+out_path, task, code, mode = sys.argv[1:5]
 json.dump({
     "task": task,
     "passed": int(code) == 0,
     "agent_exit_code": int(code),
+    "agent_mode": mode,
 }, open(out_path, "w", encoding="utf-8"), ensure_ascii=False)
 PY
 

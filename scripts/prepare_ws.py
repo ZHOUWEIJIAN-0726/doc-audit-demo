@@ -128,6 +128,8 @@ def cmd_collect(args) -> int:
         # 只记「提供了且确实被打开」的文档，避免把未见过的路径算进打开率
         "opened_docs": sorted(opened),
         "probe_ok": probe_ok,
+        # 记录本次是否真的跑了 Agent：占位模式下通过率没有区分度
+        "agent_mode": result.get("agent_mode", "placeholder"),
         "artifact_text": result.get("artifact_text", ""),
     }
     out = Path(args.out)

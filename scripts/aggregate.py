@@ -150,6 +150,10 @@ def analyse(rows: list, open_max: float, delta_max_pp: float, min_pairs: int) ->
     kinds = {r.get("kind", "ablation") for r in rows}
     ablation_only = kinds <= {"ablation"}
 
+    # Agent 真实性检查：占位模式下没有 Agent 介入，通过率只反映「初始状态是否已通过」，
+    # 拿它算 Δ 会得出「所有文档都没贡献」的错误结论，必须整轮禁用删除建议。
+    agent_real = any(r.get("agent_mode") in ("claude", "real") for r in rows)
+
     # 逐个文档给结论
     decisions = []
     for path, st in sorted(docs_stat.items()):
@@ -159,6 +163,9 @@ def analyse(rows: list, open_max: float, delta_max_pp: float, min_pairs: int) ->
         if not ablation_only:
             verdict = "needs_more_data"
             why = f"任务集含 {sorted(kinds - {'ablation'})} 类型，仅用于链路验证"
+        elif not agent_real:
+            verdict = "needs_more_data"
+            why = "本次为占位模式，未调用真实 Agent，通过率无区分度"
         elif not probe_healthy:
             verdict = "needs_more_data"
             why = f"探针异常率 {probe_ratio:.0%}，打开率不可信"
@@ -184,6 +191,7 @@ def analyse(rows: list, open_max: float, delta_max_pp: float, min_pairs: int) ->
         "total_runs": len(rows),
         "task_kinds": sorted(kinds),
         "ablation_only": ablation_only,
+        "agent_real": agent_real,
         "probe_healthy": probe_healthy,
         "probe_bad_ratio": round(probe_ratio, 3),
         "overall_delta_pp": None if d_point is None else round(d_point, 2),
@@ -210,6 +218,12 @@ def render_md(rep: dict, judged: dict = None) -> str:
             "",
             f"> 警告：任务集包含 {rep.get('task_kinds')} 类型，本次仅验证链路，"
             "通过率不具备区分度，禁止据此删除任何文档。",
+        ]
+    if not rep.get("agent_real", True):
+        lines += [
+            "",
+            "> 警告：本次运行未调用真实 Agent（占位模式），通过率不具备区分度，"
+            "禁止据此删除任何文档。",
         ]
     if not rep.get("probe_healthy", True):
         lines += [

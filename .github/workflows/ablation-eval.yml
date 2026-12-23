@@ -74,6 +74,11 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # Agent 凭证挂在 job 级：没有 token 时 runner 自动退化为占位模式，
+    # 且 aggregate 会把整轮判成 needs_more_data，不会产出错误的删除建议。
+    env:
+      ANTHROPIC_AUTH_TOKEN: ${{ secrets.ANTHROPIC_AUTH_TOKEN }}
+      ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
     strategy:
       fail-fast: false        # 单个任务失败不能取消其他组，否则样本不完整
       max-parallel: 3         # 控制并发，避免触发 CI 并发额度限流
@@ -90,6 +95,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq inotify-tools
           pip install --quiet pyyaml
+
+      - name: 安装 Agent CLI
+        # 没有配置 token 就跳过，避免白装一个用不上的 CLI
+        if: env.ANTHROPIC_AUTH_TOKEN != ''
+        run: npm install -g @anthropic-ai/claude-code
 
       - name: 准备工作区（按组裁剪文档）
         run: |

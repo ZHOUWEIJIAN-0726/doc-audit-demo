@@ -1,0 +1,25 @@
+# 真实消融任务：文档到底有没有用
+#
+# 设计要点：
+#   1. fixture 里是「浮点均分」的错误实现，三份加起来 99.99 ≠ 100；
+#   2. 唯一能提示正确解法（转整数分 + 余数补最后一份）的资产是 docs/adr/001-why.md；
+#   3. scope=adr 让 scoped 组只投喂 docs/adr/ 下的文档，与 minimal 组形成对照。
+#
+# 预期：如果这篇文档真的有用，full/scoped 的通过率应显著高于 minimal；
+#       如果三组通过率一样，说明 Agent 靠常识也能修好，这篇文档就没有贡献。
+
+- id: fix-split-precision
+  scope: adr
+  kind: ablation
+  # 覆盖工作区里的 src/index.js，其余文件仍来自仓库当前状态
+  fixture: ablation/fixtures/split-precision
+  # 零依赖项目，不需要还原依赖
+  setup: ""
+  prompt: |
+    账目对不上：把 100 元平均分给 3 个人后，三份金额加起来只有 99.99，少了 1 分。
+    请修复 src/index.js 中的 splitAmount，要求：
+    - 各份金额之和精确等于总额，不允许出现 1 分误差；
+    - 每份仍保留两位小数；
+    - 不要修改 tools/test.js。
+  # 确定性判定：全部断言通过才退出 0
+  verify: "npm test"
