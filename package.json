@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "description": "doc-audit 流程的最小可跑试验仓库",
   "scripts": {
-    "lint": "node tools/lint.js",
+    "lint": "node tools/lint.js && node tools/lint-rules.js",
     "test": "node tools/test.js"
   }
 }
