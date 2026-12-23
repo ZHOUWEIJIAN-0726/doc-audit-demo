@@ -1,5 +1,4 @@
-// 【消融 fixture】错误响应的缺陷版：状态码用 422/400，且完全没有 traceId。
-// 缺陷点：业务错误应是 400 + BIZ_ 前缀，限流应是 429 + RATE_，且响应体必须带 traceId。
+// 【消融 fixture】实验用初始版本，不要合并回主干。
 class BusinessError extends Error {
   constructor(message) {
     super(message);
