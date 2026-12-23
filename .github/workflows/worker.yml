@@ -1,0 +1,125 @@
+name: doc-worker
+
+# External Worker：Issue 打上 doc-audit:codify 标签后，把文档规则落成确定性代码。
+# 权限模型（四层，逐层收窄）：
+#   1. 仓库级：contents:write / pull-requests:write / issues:write，无 admin；
+#   2. Agent 工具级：只给 Read/Glob/Grep/Write/Edit，deny Bash —— Agent 无法执行命令；
+#   3. 路径级：scripts/guard_paths.py 只放行 _rules/ 与 tests/ 下的「新增」文件；
+#   4. 人工级：PR 永远 Draft，合并必须人工。
+on:
+  issues:
+    types: [labeled]
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: doc-worker-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  codify:
+    # 只响应特定标签，避免任意 label 都触发 Agent 烧额度
+    if: github.event.label.name == 'doc-audit:codify'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+      ANTHROPIC_MODEL: ${{ secrets.ANTHROPIC_MODEL }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 安装 Agent CLI
+        if: env.ANTHROPIC_API_KEY != ''
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: 让 Agent 起草规则
+        run: |
+          gh issue view "$ISSUE_NUMBER" --json title,body -q '.title + "\n\n" + .body' > /tmp/issue.md
+
+          PROMPT="$(cat /tmp/issue.md)
+
+          你现在在一个受限 Worker 环境里。请严格按 Issue 的「允许改动」白名单新增文件。
+          硬性约束：
+          - 只允许新增文件，绝对不要修改或删除任何已存在的文件；
+          - 不能执行任何命令（Bash 已被禁用），只能读写文件；
+          - 产出必须让 Issue 里的验收命令通过。"
+
+          claude -p "$PROMPT" \
+            --allowedTools "Read,Glob,Grep,Write,Edit" \
+            --disallowedTools "Bash" \
+            --permission-mode acceptEdits \
+            --max-turns 30 > /tmp/agent.log 2>&1 || true
+
+          echo "--- Agent 输出尾部 ---"
+          tail -n 25 /tmp/agent.log || true
+
+      - name: 路径守卫
+        id: guard
+        run: |
+          if python scripts/guard_paths.py --root .; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            git checkout -- . 2>/dev/null || true
+            git clean -fd 2>/dev/null || true
+          fi
+
+      - name: 验收
+        if: steps.guard.outputs.ok == 'true'
+        run: |
+          # 验收命令以 Issue 里写的为准；这里跑仓库里已存在的规则自测
+          if compgen -G "tests/rules/*.test.js" > /dev/null; then
+            for f in tests/rules/*.test.js; do
+              echo "--- $f ---"
+              node "$f"
+            done
+          else
+            echo "未产出规则自测文件"
+            exit 1
+          fi
+          npm run lint
+
+      - name: 开 Draft PR 并回帖
+        if: steps.guard.outputs.ok == 'true'
+        run: |
+          BRANCH="doc-worker/issue-${ISSUE_NUMBER}"
+          git config user.name "doc-worker-bot"
+          git config user.email "doc-worker-bot@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -A
+          git commit -m "feat(rules): codify rule from issue #${ISSUE_NUMBER}"
+          git push -u origin "$BRANCH" --force
+
+          gh pr create --draft \
+            --base main \
+            --head "$BRANCH" \
+            --title "rules: 代码化 issue #${ISSUE_NUMBER} 的文档约定" \
+            --body "由 doc-worker 自动生成。
+
+          - 只新增 \`_rules/\` 与 \`tests/\` 下的文件，未改动任何已有文件
+          - 路径守卫与验收均已通过
+          - Draft PR，合并前请人工确认规则是否真正覆盖了 Issue 描述的场景
+
+          关闭本 PR 即拒绝本次产出。" || true
+
+          gh issue comment "$ISSUE_NUMBER" --body "Worker 已产出 Draft PR（分支 \`${BRANCH}\`），等待人工审阅。"
+
+      - name: 写作业摘要
+        run: |
+          echo "### Worker 结果" >> "$GITHUB_STEP_SUMMARY"
+          echo "路径守卫：${{ steps.guard.outputs.ok }}" >> "$GITHUB_STEP_SUMMARY"
+          git status --short >> "$GITHUB_STEP_SUMMARY" || true
