@@ -1,0 +1,111 @@
+name: doc-cleanup
+
+# 阶段 4：把消融报告的 delete_candidate 变成可回滚的归档 Draft PR。
+# 只动 docs/，只移不删，永远开 Draft，合并必须人工。
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "消融运行 ID（ablation-eval 的 run id，用来下载报告）"
+        required: true
+      max:
+        description: "单次最多归档数量"
+        default: "5"
+      dry_run:
+        description: "只打印不实际移动"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: read
+
+concurrency:
+  group: doc-cleanup
+  cancel-in-progress: false
+
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 下载消融报告
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: gh run download "$RUN_ID" -n ablation-report -D report
+
+      - name: 生成归档改动
+        env:
+          MAX_ITEMS: ${{ inputs.max }}
+        run: |
+          ARGS=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then ARGS="--dry-run"; fi
+          python scripts/cleanup.py --report report/report.json --repo . --max "$MAX_ITEMS" $ARGS
+
+      - name: 检查是否有改动
+        id: diff
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git status --short
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "没有需要归档的文档"
+          fi
+
+      - name: 开 Draft PR
+        if: steps.diff.outputs.changed == 'true' && inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          BRANCH="doc-audit/archive-${RUN_ID}"
+          git config user.name "doc-audit-bot"
+          git config user.email "doc-audit-bot@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -A
+          git commit -m "chore(docs): archive documents with no measured contribution (run ${RUN_ID})"
+          git push -u origin "$BRANCH"
+
+          # 已有同分支 PR 时复用，避免重复开卡
+          EXISTING=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null || true)
+          if [ -n "$EXISTING" ]; then
+            echo "已存在 PR #$EXISTING，跳过创建"
+          else
+            gh pr create --draft \
+              --base main \
+              --head "$BRANCH" \
+              --title "docs: 归档无贡献文档（消融 run ${RUN_ID}）" \
+              --body-file <(printf '%s\n' \
+                "## 依据" \
+                "" \
+                "消融评估 \`${RUN_ID}\` 的结论：以下文档打开率低，且对任务通过率没有可测量的贡献。" \
+                "" \
+                "## 改动" \
+                "" \
+                '```' \
+                "$(git diff --cached --name-status main...HEAD 2>/dev/null || git diff --name-status HEAD~1)" \
+                '```' \
+                "" \
+                "## 恢复方式" \
+                "" \
+                '`git mv docs/_archive/<name> docs/<name>`，并把该文档的 scope 加入 `ablation/tasks/` 的任务集。' \
+                "" \
+                "> 本 PR 为 Draft：只移不删，必须人工审阅后合并。")
+            echo "PR 已创建"
+          fi
+
+      - name: 写入作业摘要
+        run: |
+          echo "### 归档结果" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f cleanup-plan.json ]; then
+            python -c "import json;d=json.load(open('cleanup-plan.json'));print(f\"移动 {len(d['moved'])}，跳过 {len(d['skipped'])}\");[print('-',x['src'],'->',x['dst']) for x in d['moved']]" >> "$GITHUB_STEP_SUMMARY"
+          fi

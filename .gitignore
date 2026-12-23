@@ -4,6 +4,7 @@ report/
 raw/
 blind.jsonl
 judged.json
+cleanup-plan.json
 
 # 依赖与缓存
 node_modules/
