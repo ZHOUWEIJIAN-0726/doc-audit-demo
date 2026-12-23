@@ -23,6 +23,11 @@ on:
       issue_number:
         description: "可选：把报告回帖到指定 Issue"
         default: ""
+      max_parallel:
+        # 这是总耗时的主要杠杆：job 数 ÷ 并行数 ≈ 批次数。
+        # 实测账号并发上限约 20，超过会被排队，而不是报错，所以卡在 12 比较稳。
+        description: "最大并行 job 数"
+        default: "12"
 
 permissions:
   contents: read
@@ -84,7 +89,7 @@ jobs:
       ANTHROPIC_MODEL: ${{ secrets.ANTHROPIC_MODEL }}
     strategy:
       fail-fast: false        # 单个任务失败不能取消其他组，否则样本不完整
-      max-parallel: 3         # 控制并发，避免触发 CI 并发额度限流
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -99,9 +104,19 @@ jobs:
           sudo apt-get install -y -qq inotify-tools
           pip install --quiet pyyaml
 
+      - name: 缓存 Agent CLI
+        id: cli-cache
+        uses: actions/cache@v4
+        with:
+          # 只缓存 claude 自身，不要缓存整个 /usr/local/bin，避免覆盖其他工具
+          path: |
+            /usr/local/lib/node_modules/@anthropic-ai
+            /usr/local/bin/claude
+          key: claude-cli-${{ runner.os }}-v1
+
       - name: 安装 Agent CLI
-        # 没有配置 token 就跳过，避免白装一个用不上的 CLI
-        if: env.ANTHROPIC_API_KEY != ''
+        # 没有配置 token 就跳过；缓存命中时也跳过，省掉每个 job 的 20-30 秒
+        if: env.ANTHROPIC_API_KEY != '' && steps.cli-cache.outputs.cache-hit != 'true'
         run: npm install -g @anthropic-ai/claude-code
 
       - name: 准备工作区（按组裁剪文档）

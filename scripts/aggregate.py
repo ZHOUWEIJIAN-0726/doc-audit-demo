@@ -186,6 +186,24 @@ def analyse(rows: list, open_max: float, delta_max_pp: float, min_pairs: int) ->
             "reason": why,
         })
 
+    # 任务有效性自检：minimal 组不投喂任何文档，若仍能高比例通过，
+    # 说明这个任务考的是模型的常识而不是文档，它对 Δ 没有贡献，只会稀释功效。
+    by_task_group = defaultdict(lambda: defaultdict(list))
+    for r in rows:
+        by_task_group[r.get("task", "?")][r.get("group", "?")].append(1.0 if r.get("passed") else 0.0)
+    ineffective = []
+    for t, gs in by_task_group.items():
+        mn = gs.get("minimal") or []
+        if len(mn) >= 3:
+            rate = sum(mn) / len(mn)
+            if rate >= 0.8:
+                ineffective.append({
+                    "task": t,
+                    "minimal_pass_rate": round(rate, 3),
+                    "samples": len(mn),
+                })
+    ineffective.sort(key=lambda x: -x["minimal_pass_rate"])
+
     return {
         "schema_version": 1,
         "total_runs": len(rows),
@@ -194,6 +212,7 @@ def analyse(rows: list, open_max: float, delta_max_pp: float, min_pairs: int) ->
         "agent_real": agent_real,
         "probe_healthy": probe_healthy,
         "probe_bad_ratio": round(probe_ratio, 3),
+        "ineffective_tasks": ineffective,
         "overall_delta_pp": None if d_point is None else round(d_point, 2),
         "overall_delta_ci_pp": None if d_lo is None else [round(d_lo, 2), round(d_hi, 2)],
         "thresholds": {"open_max": open_max, "delta_max_pp": delta_max_pp, "min_pairs": min_pairs},
@@ -251,6 +270,23 @@ def render_md(rep: dict, judged: dict = None) -> str:
             f"| {t['task']} | {r.get('full', '-')}% | {r.get('scoped', '-')}% | "
             f"{r.get('minimal', '-')}% | {t['pairs']} |"
         )
+
+    # 无效任务单列一节：这类任务留在任务集里会稀释 Δ，是下一轮必须先处理的技术债
+    if rep.get("ineffective_tasks"):
+        lines += [
+            "",
+            "## 无效任务（建议下轮移除）",
+            "",
+            "| 任务 | minimal 通过率 | 样本 |",
+            "| --- | --- | --- |",
+        ]
+        for x in rep["ineffective_tasks"]:
+            lines.append(f"| `{x['task']}` | {x['minimal_pass_rate']:.0%} | {x['samples']} |")
+        lines += [
+            "",
+            "> 这些任务不投喂任何文档也能通过，说明考的是模型常识而不是文档。"
+            "它们对 Δ 没有贡献，只会稀释统计功效，还会让「文档无用」的结论被高估。",
+        ]
 
     # 盲评只是辅助信号：一致率不足时明确写出「仅供参考」
     if judged:
