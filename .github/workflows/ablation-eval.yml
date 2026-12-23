@@ -9,7 +9,9 @@ on:
         description: "任务集 glob（env 类请显式指定 ablation/tasks/env/*.yaml，仅用于链路验证）"
         default: "ablation/tasks/ablation/*.yaml"
       groups:
-        description: "实验组，逗号分隔"
+        # drop:<文件名> 是单篇留一归因：投喂全部文档但抽掉指定一篇，
+        # 用它和 full 的通过率差判断「这一篇是否有独特贡献」。
+        description: "实验组，逗号分隔（full / scoped / minimal / drop:guide.md）"
         default: "full,scoped,minimal"
       k:
         description: "每组重复次数（建议 ≥5，3 次只能做烟测）"

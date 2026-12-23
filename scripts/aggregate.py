@@ -131,6 +131,41 @@ def analyse(rows: list, open_max: float, delta_max_pp: float, min_pairs: int) ->
             "pairs": len(set(f_runs) & set(m_runs)),
         })
 
+    # ---------- leave-one-out 单篇归因 ----------
+    # 整体 Δ 只能回答「这批文档整体有没有用」，无法归因到单篇。
+    # 对每个 drop:<doc> 组，用同 run 编号配对比较 full 与 drop 的通过率差：
+    #   显著为正 → 抽掉它变差，这篇有独特贡献（essential）
+    #   跨 0     → 抽掉没影响，对当前任务集是冗余的（redundant）
+    #   显著为负 → 抽掉反而更好，这篇在误导（harmful，最该优先处理）
+    loo = []
+    all_groups = {x["group"] for x in rows if x.get("group")}
+    for g in sorted(g for g in all_groups if str(g).startswith("drop:")):
+        doc = str(g).split(":", 1)[1]
+        pairs = []
+        for task, groups in sorted(by_task.items()):
+            f_runs, d_runs = groups.get("full", {}), groups.get(g, {})
+            for run_id in sorted(set(f_runs) & set(d_runs)):
+                pairs.append((bool(f_runs[run_id]["passed"]), bool(d_runs[run_id]["passed"])))
+        if len(pairs) < 3:
+            loo.append({"doc": doc, "group": g, "delta_pp": None, "ci_pp": None,
+                        "pairs": len(pairs), "verdict": "needs_more_data"})
+            continue
+        lo, hi = paired_delta_ci(pairs)
+        point = (sum(1 for a, _ in pairs if a) - sum(1 for _, b in pairs if b)) / len(pairs) * 100
+        if hi < 0:
+            verdict = "harmful"       # 抽掉反而更好：这篇在误导读者
+        elif lo > 0:
+            verdict = "essential"     # 抽掉明显变差：有独特贡献
+        else:
+            verdict = "redundant"     # 抽掉没影响：对当前任务集冗余
+        loo.append({
+            "doc": doc, "group": g,
+            "delta_pp": round(point, 2),
+            "ci_pp": [round(lo, 2), round(hi, 2)],
+            "pairs": len(pairs),
+            "verdict": verdict,
+        })
+
     # 整体 Δ 与区间（样本不足时给 None，避免给出假精确的结论）
     if len(pairs_all) >= min_pairs:
         d_lo, d_hi = paired_delta_ci(pairs_all)
@@ -213,6 +248,7 @@ def analyse(rows: list, open_max: float, delta_max_pp: float, min_pairs: int) ->
         "probe_healthy": probe_healthy,
         "probe_bad_ratio": round(probe_ratio, 3),
         "ineffective_tasks": ineffective,
+        "leave_one_out": loo,
         "overall_delta_pp": None if d_point is None else round(d_point, 2),
         "overall_delta_ci_pp": None if d_lo is None else [round(d_lo, 2), round(d_hi, 2)],
         "thresholds": {"open_max": open_max, "delta_max_pp": delta_max_pp, "min_pairs": min_pairs},
@@ -286,6 +322,30 @@ def render_md(rep: dict, judged: dict = None) -> str:
             "",
             "> 这些任务不投喂任何文档也能通过，说明考的是模型常识而不是文档。"
             "它们对 Δ 没有贡献，只会稀释统计功效，还会让「文档无用」的结论被高估。",
+        ]
+
+    # 单篇归因：只有当某一篇被单独抽掉时才存在，是最接近「这篇该不该删」的证据
+    if rep.get("leave_one_out"):
+        lines += [
+            "",
+            "## 单篇归因（leave-one-out）",
+            "",
+            "| 文档 | Δ（full − drop） | 95% CI | 配对数 | 判定 |",
+            "| --- | --- | --- | --- | --- |",
+        ]
+        for x in rep["leave_one_out"]:
+            if x["delta_pp"] is None:
+                lines.append(f"| `{x['doc']}` | - | - | {x['pairs']} | {x['verdict']} |")
+                continue
+            ci = x["ci_pp"]
+            lines.append(
+                f"| `{x['doc']}` | {x['delta_pp']:+.1f} pp | "
+                f"[{ci[0]:+.1f}, {ci[1]:+.1f}] | {x['pairs']} | {x['verdict']} |"
+            )
+        lines += [
+            "",
+            "> `harmful` = 抽掉后反而更好，这篇在误导；`essential` = 抽掉明显变差，有独特贡献；",
+            "> `redundant` = 抽掉没影响，对当前任务集冗余，可进入归档候选（仍需结合打开率与人工判断）。",
         ]
 
     # 盲评只是辅助信号：一致率不足时明确写出「仅供参考」

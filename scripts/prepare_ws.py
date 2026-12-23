@@ -86,6 +86,23 @@ def cmd_prepare(args) -> int:
             shutil.copytree(docs_src / scope, target / scope, dirs_exist_ok=True)
     elif args.group == "minimal":
         pass  # 一篇都不给
+    elif args.group.startswith("drop:"):
+        # leave-one-out：投喂全部文档，但抽掉指定的一篇，用来给单篇文档做归因。
+        # 写法：drop:guide.md（按文件名）或 drop:api/time.md（按相对 docs/ 的路径）
+        dropped = args.group.split(":", 1)[1].strip().lstrip("/")
+        if docs_src.is_dir():
+            shutil.copytree(docs_src, target, dirs_exist_ok=True)
+        removed = 0
+        for f in sorted(target.rglob("*.md")):
+            rel = str(f.relative_to(target)).replace("\\", "/")
+            # 只写文件名时匹配任意目录下的同名文件
+            if rel == dropped or ("/" not in dropped and f.name == dropped):
+                f.unlink()
+                removed += 1
+        if removed == 0:
+            print(f"[prepare] drop 目标未命中: {dropped}", file=sys.stderr)
+            return 2
+        print(f"[prepare] leave-one-out 抽掉 {dropped}，移除 {removed} 篇")
     else:
         print(f"unknown group: {args.group}", file=sys.stderr)
         return 2
