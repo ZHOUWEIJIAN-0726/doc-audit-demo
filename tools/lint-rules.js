@@ -27,18 +27,32 @@ function listSourceFiles(dir) {
   return out;
 }
 
+// 递归加载规则：允许按领域分子目录（_rules/api/、_rules/finance/），
+// 规则超过十几条之后不分目录就没法维护了
+function listRuleFiles(dir) {
+  const out = [];
+  for (const name of fs.readdirSync(dir)) {
+    const full = path.join(dir, name);
+    if (fs.statSync(full).isDirectory()) {
+      out.push(...listRuleFiles(full));
+    } else if (name.endsWith(".js")) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
 // 加载规则：每个文件必须导出 check(text) -> string[]
 function loadRules() {
   if (!fs.existsSync(RULES_DIR)) return [];
   const rules = [];
-  for (const name of fs.readdirSync(RULES_DIR)) {
-    if (!name.endsWith(".js")) continue;
-    const mod = require(path.join(RULES_DIR, name));
+  for (const full of listRuleFiles(RULES_DIR)) {
+    const mod = require(full);
     if (typeof mod.check !== "function") {
       // 规则接口不对属于配置错误，直接失败，不静默跳过
-      throw new Error(`_rules/${name} 没有导出 check(text) 函数`);
+      throw new Error(`${path.relative(RULES_DIR, full)} 没有导出 check(text) 函数`);
     }
-    rules.push({ name: name.replace(/\.js$/, ""), check: mod.check });
+    rules.push({ name: path.relative(RULES_DIR, full).replace(/\.js$/, ""), check: mod.check });
   }
   return rules;
 }
