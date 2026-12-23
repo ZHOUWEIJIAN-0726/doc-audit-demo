@@ -1,5 +1,9 @@
 // 时间格式规则：对外时间必须是 UTC+8 的 ISO 8601，带 +08:00 偏移，禁止 Z 结尾。
+// source: docs/api/time.md
 // 检查核心：.toISOString() 会永久输出 UTC + Z，若未链式转换为 +08:00 则判违规。
+//
+// source 这行的作用：半年后没人记得这条规则为什么存在，更不知道文档改了该不该同步改规则。
+// 文档变更时用 grep "source: docs/api/time.md" 就能找到所有依赖它的规则。
 
 // 去掉注释但保留换行，避免注释里的示例触发误报。
 function stripComments(text) {

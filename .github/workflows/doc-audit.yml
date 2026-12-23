@@ -39,6 +39,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh label create doc-audit --color FBCA04 --description "文档资产审计" 2>/dev/null || true
 
+      - name: 全流程自检
+        # 放在扫描之前：脚本被改坏时先在这里失败，别等到半个流程跑完才报错。
+        # 技能包路径在 CI 里不存在，所以只跑仓库内的检查项（不传 --skill）。
+        run: python scripts/selfcheck.py --repo .
+
       - name: 扫描资产
         run: python scripts/inventory.py --root . --out out
 
