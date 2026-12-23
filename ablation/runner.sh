@@ -25,6 +25,9 @@ read_task() {
 import sys, yaml
 with open(sys.argv[1], encoding="utf-8") as f:
     t = yaml.safe_load(f) or {}
+# 任务文件允许写成列表（一个文件放多条任务），统一取第一条
+if isinstance(t, list):
+    t = t[0] if t else {}
 v = t.get(sys.argv[2])
 print("" if v is None else v)
 PY

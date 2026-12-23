@@ -32,9 +32,13 @@ def copy_repo(src: Path, dst: Path) -> None:
 
 
 def read_task(task_file: Path) -> dict:
-    """读取任务定义，缺字段时给默认值。"""
+    """读取任务定义。任务文件既可写单个对象，也可写列表（多任务共享一个文件）。"""
     with open(task_file, encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+        data = yaml.safe_load(f) or {}
+    # yaml 顶层是列表时取第一条，避免下游 .get() 报 AttributeError
+    if isinstance(data, list):
+        return data[0] if data else {}
+    return data
 
 
 def list_docs(ws: Path) -> list:
